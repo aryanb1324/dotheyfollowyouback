@@ -4,6 +4,9 @@ import { Results } from './components/Results'
 import { Walkthrough } from './components/Walkthrough'
 import type { Analysis, ExportBundle } from './lib/parse/schema'
 import type { ParseRequest, ParseResponse } from './workers/parse.worker'
+// Aliased in vite.config.ts so the standalone build can base64-inline the
+// worker while the hosted build keeps it as a separate chunk.
+import ParseWorker from 'virtual:parse-worker'
 
 type State =
   | { phase: 'idle' }
@@ -18,9 +21,7 @@ export default function App() {
   // One worker for the page lifetime. Spinning one up per import would add
   // startup cost to the only interaction that matters.
   useEffect(() => {
-    const worker = new Worker(new URL('./workers/parse.worker.ts', import.meta.url), {
-      type: 'module',
-    })
+    const worker = new ParseWorker()
 
     worker.onmessage = (event: MessageEvent<ParseResponse>) => {
       const data = event.data

@@ -91,6 +91,33 @@ npm test && npm run build
 
 `npm run build` typechecks before building, so a type error fails the build.
 
+## The single-file version
+
+`standalone/dotheyfollowyouback.html` is the whole app in one file. Open it in
+any browser, including straight off disk. No install, no server, no build step,
+no network access. It can be emailed, put on a USB stick, or archived and it
+will still work in five years.
+
+```bash
+npm run build:standalone
+```
+
+It is built from the same source as the hosted site rather than being a separate
+rewrite, so the parser, the comparison and the tests all apply to it equally.
+The only build difference is that the worker is base64-inlined instead of loaded
+as a separate chunk. `scripts/name-standalone.mjs` fails the build if any
+external reference survives, because "self-contained" is easy to believe and
+easy to get wrong — one stray `<script src>` and the file only works on the
+machine that made it.
+
+**One honest trade-off.** A single file has its script inlined by definition, so
+the standalone build cannot use `script-src 'self'` and needs
+`worker-src blob:`. Its CSP is genuinely weaker than the hosted site's. What
+survives is the directive that carries the privacy claim: `connect-src 'none'`
+still blocks fetch, XHR, WebSocket and sendBeacon, verified on `file://` against
+real `securitypolicyviolation` events. Both policies live in
+`src/lib/security-headers.ts`.
+
 ## Deploying
 
 The output is a folder of static files. Any host that serves static files will

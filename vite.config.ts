@@ -4,11 +4,15 @@ import { resolve } from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { viteSingleFile } from 'vite-plugin-singlefile'
 import {
   CONTENT_SECURITY_POLICY,
+  STANDALONE_CONTENT_SECURITY_POLICY,
   toNetlifyHeaders,
   toVercelConfig,
 } from './src/lib/security-headers'
+
+const WORKER = resolve(__dirname, 'src/workers/parse.worker.ts')
 
 /**
  * Applies the security policy from its single source of truth.
@@ -18,21 +22,28 @@ import {
  * entirely: `connect-src 'none'` would block the websocket Vite uses for hot
  * reload, and dev is not the artifact that ships.
  */
-function securityPolicy(): Plugin {
+function securityPolicy(standalone: boolean): Plugin {
   return {
     name: 'security-policy',
 
     transformIndexHtml: {
       order: 'post',
       handler(html, ctx) {
-        const isDev = ctx.server !== undefined
-        return isDev
-          ? html.replace(/<meta\s+http-equiv="Content-Security-Policy"[\s\S]*?\/>/, '')
-          : html.replace('__CSP__', CONTENT_SECURITY_POLICY)
+        if (ctx.server !== undefined) {
+          return html.replace(/<meta\s+http-equiv="Content-Security-Policy"[\s\S]*?\/>/, '')
+        }
+        return html.replace(
+          '__CSP__',
+          standalone ? STANDALONE_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY,
+        )
       },
     },
 
     closeBundle() {
+      // The standalone file is one artifact with no host in front of it, so the
+      // host header configs would be meaningless there and are not regenerated.
+      if (standalone) return
+
       // Netlify and Cloudflare Pages read _headers from the publish directory.
       writeFileSync(resolve(__dirname, 'dist/_headers'), toNetlifyHeaders(), 'utf8')
 
@@ -49,21 +60,44 @@ function securityPolicy(): Plugin {
   }
 }
 
-export default defineConfig({
-  plugins: [react(), tailwindcss(), securityPolicy()],
-  // Relative base so the built site works from any static host or subpath, and
-  // so it can be opened straight from the filesystem to verify it works offline.
-  base: './',
-  build: {
-    target: 'es2022',
-    // Everything must be self-contained: no CDN, no external font, no analytics.
-    assetsInlineLimit: 4096,
-  },
-  worker: {
-    format: 'es',
-  },
-  test: {
-    environment: 'node',
-    include: ['src/**/*.test.ts'],
-  },
+export default defineConfig(({ mode }) => {
+  const standalone = mode === 'standalone'
+
+  return {
+    plugins: [
+      react(),
+      tailwindcss(),
+      securityPolicy(standalone),
+      // Inlines every script, style and asset into index.html.
+      ...(standalone ? [viteSingleFile()] : []),
+    ],
+
+    resolve: {
+      alias: {
+        // The only difference between the two builds: `inline` base64-embeds the
+        // worker so the standalone file has no external references at all.
+        'virtual:parse-worker': `${WORKER}?worker${standalone ? '&inline' : ''}`,
+      },
+    },
+
+    // Relative base so the built site works from any static host or subpath, and
+    // so it can be opened straight from the filesystem.
+    base: './',
+
+    build: {
+      target: 'es2022',
+      outDir: standalone ? 'standalone' : 'dist',
+      // Everything must be self-contained: no CDN, no external font, no analytics.
+      assetsInlineLimit: 4096,
+    },
+
+    worker: {
+      format: 'es',
+    },
+
+    test: {
+      environment: 'node',
+      include: ['src/**/*.test.ts'],
+    },
+  }
 })
