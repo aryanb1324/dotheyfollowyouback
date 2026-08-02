@@ -43,6 +43,38 @@ export const CONTENT_SECURITY_POLICY = [
 ].join('; ')
 
 /**
+ * Policy for the single-file build.
+ *
+ * A self-contained HTML file has its script and its worker inlined by
+ * definition, so `script-src 'self'` cannot hold and `worker-src blob:` is
+ * required. That is a real weakening compared to the hosted build, and it is
+ * the price of a file that runs with no server and no build step.
+ *
+ * What does survive is the directive that matters most for this tool:
+ * `connect-src 'none'` still blocks fetch, XHR, WebSocket and sendBeacon, so the
+ * privacy guarantee is intact even opened straight off a USB stick. Framing and
+ * plugin directives stay too; only the script/worker origin rules are relaxed.
+ */
+export const STANDALONE_CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  // Inline by necessity: there is no separate .js file to point at.
+  "script-src 'self' 'unsafe-inline' blob:",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  // The one that carries the privacy claim. Unchanged.
+  "connect-src 'none'",
+  // The worker is base64-inlined and instantiated from a blob URL.
+  "worker-src blob:",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+  "frame-src 'none'",
+  "media-src 'none'",
+  "object-src 'none'",
+  "base-uri 'self'",
+].join('; ')
+
+/**
  * Headers that only work when sent for real.
  *
  * `frame-ancestors` is ignored by spec when delivered in a meta tag, so
