@@ -138,4 +138,71 @@ describe('username helpers', () => {
   it('returns empty for an href with no username segment', () => {
     expect(usernameFromHref('https://www.instagram.com/')).toBe('')
   })
+
+  it('skips the "_u" redirect segment Instagram inserts into current export hrefs', () => {
+    // Real-world bug: every href in a following.json export is now shaped like
+    // .../_u/<username>. Taking the first path segment blindly returns the
+    // literal string "_u" for every single entry.
+    expect(usernameFromHref('https://www.instagram.com/_u/someone')).toBe('someone')
+  })
+
+  it('does not mistake a real username literally called "_u" for the marker', () => {
+    // "_u" only means "redirect marker" when it is the first of two segments.
+    // As the only segment, it is somebody's actual handle.
+    expect(usernameFromHref('https://www.instagram.com/_u')).toBe('_u')
+  })
+})
+
+describe('parseConnectionsJson — the real following.json shape (regression)', () => {
+  /**
+   * Instagram's current export for following.json drops `value` entirely and
+   * routes every href through a generic /_u/ redirect segment, leaving `title`
+   * as the only field carrying the actual username. Before the fix, every
+   * entry's username fell back to extracting "_u" from the href (since that
+   * extraction "succeeded" and never reached the title fallback), so
+   * normalizeUsername produced the identical key for every entry and dedupe
+   * collapsed an entire following list down to one connection.
+   */
+  const currentShapeEntry = (username: string, timestamp: number) => ({
+    title: username,
+    string_list_data: [{ href: `https://www.instagram.com/_u/${username}`, timestamp }],
+  })
+
+  it('extracts the real username from title rather than the href redirect segment', () => {
+    const json = JSON.stringify({
+      relationships_following: [currentShapeEntry('person_one', 1780000000)],
+    })
+    const [conn] = parseConnectionsJson(json)
+    expect(conn?.username).toBe('person_one')
+    expect(conn?.key).not.toBe('_u')
+  })
+
+  it('keeps many distinct entries distinct instead of collapsing them to one', () => {
+    const names = ['person_one', 'person_two', 'person_three', 'person_four', 'person_five']
+    const json = JSON.stringify({
+      relationships_following: names.map((n, i) => currentShapeEntry(n, 1780000000 + i)),
+    })
+    const parsed = parseConnectionsJson(json)
+    expect(parsed).toHaveLength(names.length)
+    expect(parsed.map((c) => c.username).sort()).toEqual([...names].sort())
+  })
+
+  it('still resolves correctly via href alone when title is empty (defense in depth)', () => {
+    const json = JSON.stringify([
+      { title: '', string_list_data: [{ href: 'https://www.instagram.com/_u/fallback_user' }] },
+    ])
+    expect(parseConnectionsJson(json)[0]?.username).toBe('fallback_user')
+  })
+
+  it('still prefers value over title when both are present', () => {
+    const json = JSON.stringify([
+      {
+        title: 'title_says_this',
+        string_list_data: [
+          { href: 'https://www.instagram.com/_u/whatever', value: 'value_says_this' },
+        ],
+      },
+    ])
+    expect(parseConnectionsJson(json)[0]?.username).toBe('value_says_this')
+  })
 })

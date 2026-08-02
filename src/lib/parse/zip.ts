@@ -1,6 +1,6 @@
 import { unzip, type Unzipped } from 'fflate'
 import { locateAll, locateFile, type LocatedFile } from './locate'
-import { dedupe, parseConnectionsJson } from './normalize'
+import { dedupe, parseConnectionsJsonDetailed } from './normalize'
 import { parseConnectionsHtml } from './html'
 import { emptyBundle, type Connection, type ExportBundle, type ListKind } from './schema'
 
@@ -84,10 +84,6 @@ function requireBothSides(located: readonly LocatedFile[]): void {
   if (!located.some((f) => f.kind === 'following')) throw new IncompleteExportError('following')
 }
 
-function parseOne(file: LocatedFile, text: string): Connection[] {
-  return file.format === 'html' ? parseConnectionsHtml(text) : parseConnectionsJson(text)
-}
-
 /** Accumulates parsed files into a bundle, tolerating individual failures. */
 class BundleBuilder {
   private readonly buckets: Record<ListKind, Connection[]> = {
@@ -101,15 +97,47 @@ class BundleBuilder {
 
   add(file: LocatedFile, text: string): void {
     try {
-      const parsed = parseOne(file, text)
-      if (parsed.length === 0) {
-        this.warnings.push(`${file.path} contained no recognizable accounts.`)
+      if (file.format === 'json') {
+        // The detailed parse also reports how many top-level entries existed
+        // before per-entry extraction, which is what makes "the file parsed,
+        // but almost everything in it was silently dropped" visible instead of
+        // looking identical to "this person just doesn't follow many people."
+        const { connections, candidateCount } = parseConnectionsJsonDetailed(text)
+        this.warnSparse(file.path, connections.length, candidateCount)
+        this.buckets[file.kind].push(...connections)
+      } else {
+        const connections = parseConnectionsHtml(text)
+        if (connections.length === 0) {
+          this.warnings.push(`${file.path} contained no recognizable accounts.`)
+        }
+        this.buckets[file.kind].push(...connections)
       }
-      this.buckets[file.kind].push(...parsed)
       this.filesRead.push(file.path)
     } catch {
       // One unreadable file should not sink an otherwise usable import.
       this.warnings.push(`${file.path} could not be read and was skipped.`)
+    }
+  }
+
+  /**
+   * `candidateCount` is entries found before extraction; `extracted` is how
+   * many of those actually became usable connections. A gap between them —
+   * entries existed but most failed to parse — is the specific signature of an
+   * export whose per-entry field names have drifted from what this tool
+   * expects, and deserves a different message than "this file was empty,"
+   * since silently returning 1 connection out of hundreds otherwise looks
+   * exactly like an account that just doesn't follow many people.
+   */
+  private warnSparse(path: string, extracted: number, candidateCount: number): void {
+    if (candidateCount === 0) {
+      this.warnings.push(`${path} contained no recognizable accounts.`)
+    } else if (extracted < candidateCount) {
+      const noun = candidateCount === 1 ? 'entry' : 'entries'
+      this.warnings.push(
+        `${path} listed ${candidateCount} ${noun} but only ${extracted} could be read. This ` +
+          `usually means Instagram changed its export format since this tool was last updated — ` +
+          `the rest were skipped rather than guessed at.`,
+      )
     }
   }
 

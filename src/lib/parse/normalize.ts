@@ -70,14 +70,28 @@ function normalizeTimestamp(value: unknown): number | null {
   return value > 1e12 ? Math.floor(value / 1000) : Math.floor(value)
 }
 
-/** Extract `someone` from `https://www.instagram.com/someone/?hl=en`. */
+/**
+ * Extract `someone` from `https://www.instagram.com/someone/?hl=en`.
+ *
+ * Instagram's current export routes these links through a generic `_u`
+ * redirect segment first — `https://www.instagram.com/_u/someone` — which is
+ * identical across every entry in a file. Taking the first path segment
+ * blindly extracts the literal string "_u" for every account, and because
+ * that value is now the same for every entry, deduping by it collapses an
+ * entire following list down to one. Skipping that segment when present is
+ * what makes this function actually return the username again.
+ */
 export function usernameFromHref(href: string): string {
   try {
     const path = href.startsWith('http')
       ? new URL(href).pathname
       : href.replace(/^.*instagram\.com/i, '')
-    const segment = path.split('/').filter(Boolean)[0] ?? ''
-    return decodeURIComponent(segment)
+    const segments = path.split('/').filter(Boolean)
+    // Only treat "_u" as the marker when something real follows it. A bare
+    // "/_u" with nothing after has no better answer to fall back to, so it is
+    // more likely someone's actual (unusual) handle than a truncated marker.
+    const first = segments[0] === '_u' && segments[1] ? segments[1] : segments[0]
+    return decodeURIComponent(first ?? '')
   } catch {
     return ''
   }
@@ -93,17 +107,22 @@ function entryToConnections(entry: unknown): Connection[] {
   const record = entry as Record<string, unknown>
 
   const list = Array.isArray(record.string_list_data) ? record.string_list_data : []
+  const entryTitle = typeof record.title === 'string' ? record.title.trim() : ''
   const out: Connection[] = []
 
   for (const item of list) {
     if (!item || typeof item !== 'object') continue
     const data = item as Record<string, unknown>
 
-    // `value` is the username. When it is missing we can still recover it from
-    // the href, which is the more stable of the two in practice.
+    // `value` is the older, most explicit source for the username. Current
+    // exports for following.json omit it entirely and instead carry the real
+    // username in the entry's `title`, so that is checked next — before
+    // falling back to guessing from the href, which is the least reliable of
+    // the three since it also has to survive Instagram's redirect segment.
     let username = typeof data.value === 'string' ? data.value.trim() : ''
     const href = typeof data.href === 'string' ? data.href.trim() : ''
 
+    if (!username && entryTitle) username = entryTitle
     if (!username && href) username = usernameFromHref(href)
     if (!username) continue
 
@@ -116,9 +135,9 @@ function entryToConnections(entry: unknown): Connection[] {
     })
   }
 
-  // Some entries carry the username in `title` with an empty string_list_data.
-  if (out.length === 0 && typeof record.title === 'string' && record.title.trim()) {
-    const username = record.title.trim()
+  // Entries with no string_list_data at all still carry the username in title.
+  if (out.length === 0 && entryTitle) {
+    const username = entryTitle
     out.push({
       key: normalizeUsername(username),
       username,
@@ -142,12 +161,31 @@ export function dedupe(connections: Connection[]): Connection[] {
   return [...byKey.values()]
 }
 
+export interface JsonParseResult {
+  connections: Connection[]
+  /**
+   * How many top-level entries `unwrap` found, before per-entry extraction.
+   * Diagnostic only — lets a caller notice "the file parsed, but almost every
+   * entry in it failed to yield a connection," which is the signature of a real
+   * export whose per-entry fields have drifted from what this parser expects,
+   * as opposed to a file that is genuinely just short.
+   */
+  candidateCount: number
+}
+
 /**
- * Parse the text of one export JSON file into connections.
- * Throws only on unparseable JSON; an unrecognized *shape* yields an empty list
- * so that one odd file cannot take down the whole import.
+ * Parse the text of one export JSON file into connections, keeping enough
+ * detail to power that diagnostic. Throws only on unparseable JSON; an
+ * unrecognized *shape* yields zero of both rather than throwing, so one odd
+ * file cannot take down the whole import.
  */
-export function parseConnectionsJson(text: string): Connection[] {
+export function parseConnectionsJsonDetailed(text: string): JsonParseResult {
   const raw: unknown = JSON.parse(text)
-  return dedupe(unwrap(raw).flatMap(entryToConnections))
+  const entries = unwrap(raw)
+  return { connections: dedupe(entries.flatMap(entryToConnections)), candidateCount: entries.length }
+}
+
+/** Convenience wrapper for callers that only want the connections. */
+export function parseConnectionsJson(text: string): Connection[] {
+  return parseConnectionsJsonDetailed(text).connections
 }

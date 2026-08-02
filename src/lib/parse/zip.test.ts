@@ -112,6 +112,39 @@ describe('bundleFromZip', () => {
     expect((await bundleFromZip(zip)).warnings.join(' ')).toMatch(/no recognizable accounts/)
   })
 
+  it('warns with counts when most entries in a file fail to extract', async () => {
+    // The exact shape of bug this catches: a file with real entries, most of
+    // which use fields this parser does not recognize (a real export drift),
+    // leaving only the entries that happen to match. Silently returning "1
+    // following" here is indistinguishable from an account that genuinely only
+    // follows one person, which is worse than surfacing nothing.
+    const following = {
+      relationships_following: [
+        entry('the_one_that_works'),
+        { title: '', string_list_data: [{ no_value_or_href_field: true }] },
+        { title: '', string_list_data: [{ no_value_or_href_field: true }] },
+        { title: '', string_list_data: [{ no_value_or_href_field: true }] },
+      ],
+    }
+    const zip = makeZip({
+      [`${ROOT}/followers_1.json`]: followersJson(['a']),
+      [`${ROOT}/following.json`]: JSON.stringify(following),
+    })
+
+    const bundle = await bundleFromZip(zip)
+    expect(bundle.following.map((c) => c.username)).toEqual(['the_one_that_works'])
+    expect(bundle.warnings.join(' ')).toMatch(/listed 4 entries but only 1 could be read/)
+  })
+
+  it('does not warn when every entry in a file extracts cleanly', async () => {
+    const zip = makeZip({
+      [`${ROOT}/followers_1.json`]: followersJson(['a']),
+      [`${ROOT}/following.json`]: followingJson(['a', 'b', 'c']),
+    })
+
+    expect((await bundleFromZip(zip)).warnings).toEqual([])
+  })
+
   it('reads the html export format too', async () => {
     const html = `
       <div><a href="https://www.instagram.com/html_user" target="_blank">html_user</a></div>

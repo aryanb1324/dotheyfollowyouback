@@ -57,6 +57,64 @@ if (external.length > 0) {
   process.exit(1)
 }
 
+/**
+ * The main script ships as a classic script wrapped in a DOMContentLoaded
+ * guard, not `<script type="module">` — vite.config.ts's closeBundle hook
+ * rewrites it. Both halves of that rewrite are load-bearing, and each was
+ * found by actually loading the built file and watching it fail, not by
+ * reasoning about it:
+ *
+ * - Dropping `type="module"` avoids a real execution restriction on `file://`
+ *   origin that is inconsistent across browsers (Chrome tolerates a module with
+ *   no imports; Safari has historically been stricter), and `file://` is
+ *   exactly how a downloaded, double-clicked file is opened.
+ * - The DOMContentLoaded guard replaces what module scripts get implicitly:
+ *   they only run after the document is parsed, wherever the tag sits. A
+ *   classic script has no such rule — it runs immediately at its position,
+ *   which Vite places in <head>, before <body>'s #root div exists — so
+ *   `document.getElementById('root')` returns null and the app fails to mount
+ *   with no visible error. `defer` looks like the fix but is a documented
+ *   no-op on inline scripts, which is why this checks for the guard function
+ *   by name rather than for an attribute that would pass while doing nothing.
+ *
+ * Losing either property reintroduces its bug silently, so both are asserted
+ * directly rather than inferred from the build having succeeded.
+ */
+// From `html`, not `markup` — `markup` has script bodies blanked out for the
+// self-containment scan above, so a check against it would find an empty body
+// no matter what the real content is and pass when it should not.
+const scriptTag = html.match(/<script([^>]*)>([\s\S]*?)<\/script>/)
+if (!scriptTag) {
+  console.error('No inline <script> tag found at all — did the build produce anything?')
+  process.exit(1)
+}
+const [, attrs, body] = scriptTag
+if (/type=["']module["']/.test(attrs)) {
+  console.error('Main script still has type="module" — the closeBundle rewrite in vite.config.ts did not run.')
+  process.exit(1)
+}
+if (!/__boot|DOMContentLoaded/.test(body)) {
+  console.error(
+    'Main script is missing the DOMContentLoaded guard. Without it the script runs ' +
+      'before #root exists in the DOM and the app mounts into nothing, with no visible error.',
+  )
+  process.exit(1)
+}
+
+// `new Function(body)` enforces the same constraint a classic script has — no
+// top-level import/export, no top-level await, no import.meta — so if the
+// bundle ever starts relying on one of those (a dependency bump, a stray
+// dynamic import), this throws and fails the build instead of shipping a file
+// with a silent syntax error at the exact line someone's browser tries to run.
+const mainScript = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1] ?? ''
+try {
+  new Function(mainScript)
+} catch (error) {
+  console.error('The bundle is not valid as a classic script:', error.message)
+  console.error('This usually means module-only syntax leaked into the build.')
+  process.exit(1)
+}
+
 renameSync(built, target)
 
 const kb = (Buffer.byteLength(html, 'utf8') / 1024).toFixed(0)
