@@ -142,12 +142,31 @@ export function dedupe(connections: Connection[]): Connection[] {
   return [...byKey.values()]
 }
 
+export interface JsonParseResult {
+  connections: Connection[]
+  /**
+   * How many top-level entries `unwrap` found, before per-entry extraction.
+   * Diagnostic only — lets a caller notice "the file parsed, but almost every
+   * entry in it failed to yield a connection," which is the signature of a real
+   * export whose per-entry fields have drifted from what this parser expects,
+   * as opposed to a file that is genuinely just short.
+   */
+  candidateCount: number
+}
+
 /**
- * Parse the text of one export JSON file into connections.
- * Throws only on unparseable JSON; an unrecognized *shape* yields an empty list
- * so that one odd file cannot take down the whole import.
+ * Parse the text of one export JSON file into connections, keeping enough
+ * detail to power that diagnostic. Throws only on unparseable JSON; an
+ * unrecognized *shape* yields zero of both rather than throwing, so one odd
+ * file cannot take down the whole import.
  */
-export function parseConnectionsJson(text: string): Connection[] {
+export function parseConnectionsJsonDetailed(text: string): JsonParseResult {
   const raw: unknown = JSON.parse(text)
-  return dedupe(unwrap(raw).flatMap(entryToConnections))
+  const entries = unwrap(raw)
+  return { connections: dedupe(entries.flatMap(entryToConnections)), candidateCount: entries.length }
+}
+
+/** Convenience wrapper for callers that only want the connections. */
+export function parseConnectionsJson(text: string): Connection[] {
+  return parseConnectionsJsonDetailed(text).connections
 }
