@@ -70,14 +70,28 @@ function normalizeTimestamp(value: unknown): number | null {
   return value > 1e12 ? Math.floor(value / 1000) : Math.floor(value)
 }
 
-/** Extract `someone` from `https://www.instagram.com/someone/?hl=en`. */
+/**
+ * Extract `someone` from `https://www.instagram.com/someone/?hl=en`.
+ *
+ * Instagram's current export routes these links through a generic `_u`
+ * redirect segment first — `https://www.instagram.com/_u/someone` — which is
+ * identical across every entry in a file. Taking the first path segment
+ * blindly extracts the literal string "_u" for every account, and because
+ * that value is now the same for every entry, deduping by it collapses an
+ * entire following list down to one. Skipping that segment when present is
+ * what makes this function actually return the username again.
+ */
 export function usernameFromHref(href: string): string {
   try {
     const path = href.startsWith('http')
       ? new URL(href).pathname
       : href.replace(/^.*instagram\.com/i, '')
-    const segment = path.split('/').filter(Boolean)[0] ?? ''
-    return decodeURIComponent(segment)
+    const segments = path.split('/').filter(Boolean)
+    // Only treat "_u" as the marker when something real follows it. A bare
+    // "/_u" with nothing after has no better answer to fall back to, so it is
+    // more likely someone's actual (unusual) handle than a truncated marker.
+    const first = segments[0] === '_u' && segments[1] ? segments[1] : segments[0]
+    return decodeURIComponent(first ?? '')
   } catch {
     return ''
   }
@@ -93,17 +107,22 @@ function entryToConnections(entry: unknown): Connection[] {
   const record = entry as Record<string, unknown>
 
   const list = Array.isArray(record.string_list_data) ? record.string_list_data : []
+  const entryTitle = typeof record.title === 'string' ? record.title.trim() : ''
   const out: Connection[] = []
 
   for (const item of list) {
     if (!item || typeof item !== 'object') continue
     const data = item as Record<string, unknown>
 
-    // `value` is the username. When it is missing we can still recover it from
-    // the href, which is the more stable of the two in practice.
+    // `value` is the older, most explicit source for the username. Current
+    // exports for following.json omit it entirely and instead carry the real
+    // username in the entry's `title`, so that is checked next — before
+    // falling back to guessing from the href, which is the least reliable of
+    // the three since it also has to survive Instagram's redirect segment.
     let username = typeof data.value === 'string' ? data.value.trim() : ''
     const href = typeof data.href === 'string' ? data.href.trim() : ''
 
+    if (!username && entryTitle) username = entryTitle
     if (!username && href) username = usernameFromHref(href)
     if (!username) continue
 
@@ -116,9 +135,9 @@ function entryToConnections(entry: unknown): Connection[] {
     })
   }
 
-  // Some entries carry the username in `title` with an empty string_list_data.
-  if (out.length === 0 && typeof record.title === 'string' && record.title.trim()) {
-    const username = record.title.trim()
+  // Entries with no string_list_data at all still carry the username in title.
+  if (out.length === 0 && entryTitle) {
+    const username = entryTitle
     out.push({
       key: normalizeUsername(username),
       username,
