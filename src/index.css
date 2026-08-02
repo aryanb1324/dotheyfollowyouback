@@ -1,0 +1,136 @@
+@import 'tailwindcss';
+
+/*
+  Instagram's dark palette, taken from its actual web client rather than
+  approximated with Tailwind's slate ramp. The specific values matter: #262626
+  hairlines and #a8a8a8 secondary text are most of what makes the surface read
+  as Instagram, more than the blue does.
+
+  Dark only. Instagram dark mode is a single look, and carrying a light variant
+  would mean styling every surface twice for a theme nobody asked for.
+*/
+@theme {
+  --color-canvas: #000000;
+  --color-surface: #121212;
+  --color-raised: #1c1c1c;
+  --color-line: #262626;
+  --color-fg: #f5f5f5;
+  --color-muted: #a8a8a8;
+  --color-brand: #0095f6;
+  --color-brand-hover: #1877f2;
+  --color-danger: #ed4956;
+  /* The warm end of the brand gradient, as a solid. Used where a gradient would
+     be text carrying meaning: the purple end lands near 3:1 on black, under AA
+     for small text, whereas this sits around 8:1. */
+  --color-accent: #f09433;
+
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+
+  /* Instagram rounds buttons at 8px and panels at 12px. Nothing is pill-shaped
+     except the follow button's cousins, and nothing is a 24px blob. */
+  --radius-ig: 8px;
+  --radius-panel: 12px;
+}
+
+:root {
+  color-scheme: dark;
+
+  /*
+    Instagram's 2016 brand gradient, the one on the story ring. Warm orange
+    through magenta to purple at 45deg.
+
+    Used as an accent only. Instagram itself is restrained with it: the chrome
+    stays black and grey, and the gradient appears on the logo and the story
+    ring, never on ordinary buttons. Spreading it further is what makes an
+    imitation look like a costume.
+  */
+  --ig-gradient: linear-gradient(
+    45deg,
+    #f09433 0%,
+    #e6683c 25%,
+    #dc2743 50%,
+    #cc2366 75%,
+    #bc1888 100%
+  );
+}
+
+.ig-gradient-bg {
+  background-image: var(--ig-gradient);
+}
+
+.ig-gradient-text {
+  background-image: var(--ig-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+/* Active tab marker. A pseudo-element rather than border-image, which does not
+   render reliably at 1px across browsers. */
+.ig-tab-on::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  right: 0;
+  left: 0;
+  height: 2px;
+  background-image: var(--ig-gradient);
+}
+
+html {
+  background-color: var(--color-canvas);
+}
+
+body {
+  @apply bg-canvas text-fg antialiased;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+:focus-visible {
+  @apply outline-2 outline-offset-2 outline-brand;
+}
+
+/* Instagram's tab labels: small, uppercase, tracked out, semibold. */
+.ig-tab-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+/* Hide the horizontal scrollbar on the tab strip without disabling scrolling. */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/*
+  Scroll affordance for the tab strip. A cut-off label with a hard edge just
+  looks broken, so fade it instead.
+
+  The viewport half of this is a media query rather than a measured value: only
+  narrow screens can overflow, and CSS re-evaluates that on every resize with no
+  chance of going stale. JavaScript is left responsible only for scroll
+  position, which is the one part a scroll event genuinely covers.
+*/
+@media (max-width: 639px) {
+  .tab-strip:not([data-at-end='true']) {
+    mask-image: linear-gradient(to right, #000 82%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.DS_Store
+*.local
+
+# Never commit a real Instagram export — it is personal data about everyone in
+# it, not just about you.
+*.zip
+followers*.json
+following*.json

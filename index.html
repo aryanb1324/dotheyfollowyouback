@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+    <!--
+      The privacy claim, enforced rather than promised.
+
+      connect-src 'none' means fetch, XHR, WebSocket and sendBeacon all fail at
+      the browser level. Even a compromised dependency could not exfiltrate a
+      follower list from this page, and anyone can verify that in the Network tab.
+
+      The policy is filled in at build time from src/lib/security-headers.ts so
+      it cannot drift from the real HTTP headers. Note that a meta-delivered CSP
+      ignores frame-ancestors by spec: clickjacking is prevented by the headers
+      the host sends, not by this tag. Run scripts/verify-headers.mjs against the
+      deployed URL to confirm the host is actually sending them.
+
+      The dev server needs a websocket for hot reload, which connect-src 'none'
+      would block, so the security-policy plugin strips this tag while serving
+      locally. It is present in the production build, which is what ships.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="__CSP__" />
+
+    <title>Do They Follow You Back? — Instagram follower checker</title>
+    <meta
+      name="description"
+      content="Find out which Instagram accounts you follow that don't follow you back. Runs entirely in your browser — no login, no upload, nothing stored."
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#000000" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>
+      This tool compares your Instagram export files inside your own browser, which needs
+      JavaScript enabled. Nothing is uploaded either way.
+    </noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

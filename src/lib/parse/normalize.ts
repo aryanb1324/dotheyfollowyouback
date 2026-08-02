@@ -1,0 +1,153 @@
+import type { Connection } from './schema'
+
+/**
+ * Tolerance layer for Instagram's export JSON.
+ *
+ * The two files we care about most do not have the same top-level shape:
+ *
+ *   followers_1.json  ->  [ { string_list_data: [...] }, ... ]        (bare array)
+ *   following.json    ->  { relationships_following: [ ... ] }        (wrapped)
+ *
+ * Instagram has also shipped `relationships_followers`-wrapped follower files,
+ * and bare-array following files. Rather than encode which file "should" have
+ * which shape, we accept any of them for any file. The cost of being permissive
+ * here is a few lines; the cost of guessing wrong is a blank screen for the user.
+ */
+
+/** Any object that wraps the connection array under some `relationships_*` key. */
+function unwrap(raw: unknown): unknown[] {
+  if (Array.isArray(raw)) return raw
+
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>
+
+    // Prefer an explicit relationships_* key, whatever it happens to be called.
+    for (const key of Object.keys(obj)) {
+      if (key.startsWith('relationships_') && Array.isArray(obj[key])) {
+        return obj[key] as unknown[]
+      }
+    }
+
+    // Some exports nest a single array under an arbitrary key. If there is
+    // exactly one array-valued key, it is unambiguous enough to use.
+    const arrayValues = Object.values(obj).filter(Array.isArray)
+    if (arrayValues.length === 1) return arrayValues[0] as unknown[]
+  }
+
+  return []
+}
+
+/** Instagram usernames are case-insensitive; compare on a normalized key. */
+export function normalizeUsername(value: string): string {
+  return value.trim().toLowerCase().replace(/^@/, '')
+}
+
+/**
+ * Always build the profile link ourselves rather than reusing the `href` in the
+ * export.
+ *
+ * The export is untrusted input: a user can be talked into opening a file that
+ * did not come from Instagram, and its href is an arbitrary attacker-controlled
+ * string that we would otherwise render straight into an anchor. React blocks
+ * `javascript:` URLs, but it passes `data:text/html` and other schemes through
+ * untouched, so leaning on that is not a defence.
+ *
+ * Pinning the origin and percent-encoding the username removes the whole class:
+ * there is no attacker-supplied component left in the URL. The export's href
+ * carries no information we cannot reconstruct, so nothing is lost.
+ */
+export function profileUrl(username: string): string {
+  return `https://www.instagram.com/${encodeURIComponent(username)}/`
+}
+
+/**
+ * Timestamps arrive as Unix **seconds**. Guard against the occasional
+ * millisecond value and against 0, which the export uses to mean "unknown".
+ */
+function normalizeTimestamp(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null
+  // A "seconds" value that large would be year 33658; treat it as milliseconds.
+  return value > 1e12 ? Math.floor(value / 1000) : Math.floor(value)
+}
+
+/** Extract `someone` from `https://www.instagram.com/someone/?hl=en`. */
+export function usernameFromHref(href: string): string {
+  try {
+    const path = href.startsWith('http')
+      ? new URL(href).pathname
+      : href.replace(/^.*instagram\.com/i, '')
+    const segment = path.split('/').filter(Boolean)[0] ?? ''
+    return decodeURIComponent(segment)
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Pull connections out of one entry. An entry normally carries a single
+ * `string_list_data` element, but the field is an array and occasionally
+ * carries more, so we take every usable one.
+ */
+function entryToConnections(entry: unknown): Connection[] {
+  if (!entry || typeof entry !== 'object') return []
+  const record = entry as Record<string, unknown>
+
+  const list = Array.isArray(record.string_list_data) ? record.string_list_data : []
+  const out: Connection[] = []
+
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue
+    const data = item as Record<string, unknown>
+
+    // `value` is the username. When it is missing we can still recover it from
+    // the href, which is the more stable of the two in practice.
+    let username = typeof data.value === 'string' ? data.value.trim() : ''
+    const href = typeof data.href === 'string' ? data.href.trim() : ''
+
+    if (!username && href) username = usernameFromHref(href)
+    if (!username) continue
+
+    out.push({
+      key: normalizeUsername(username),
+      username,
+      // Deliberately not `href` from the export. See profileUrl above.
+      href: profileUrl(username),
+      timestamp: normalizeTimestamp(data.timestamp),
+    })
+  }
+
+  // Some entries carry the username in `title` with an empty string_list_data.
+  if (out.length === 0 && typeof record.title === 'string' && record.title.trim()) {
+    const username = record.title.trim()
+    out.push({
+      key: normalizeUsername(username),
+      username,
+      href: profileUrl(username),
+      timestamp: null,
+    })
+  }
+
+  return out
+}
+
+/** Drop duplicates, keeping the entry that carries a timestamp where one exists. */
+export function dedupe(connections: Connection[]): Connection[] {
+  const byKey = new Map<string, Connection>()
+  for (const conn of connections) {
+    const existing = byKey.get(conn.key)
+    if (!existing || (existing.timestamp === null && conn.timestamp !== null)) {
+      byKey.set(conn.key, conn)
+    }
+  }
+  return [...byKey.values()]
+}
+
+/**
+ * Parse the text of one export JSON file into connections.
+ * Throws only on unparseable JSON; an unrecognized *shape* yields an empty list
+ * so that one odd file cannot take down the whole import.
+ */
+export function parseConnectionsJson(text: string): Connection[] {
+  const raw: unknown = JSON.parse(text)
+  return dedupe(unwrap(raw).flatMap(entryToConnections))
+}
