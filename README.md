@@ -4,6 +4,23 @@ Find out which Instagram accounts you follow that don't follow you back.
 
 Runs entirely in your browser. No account, no login, no upload, nothing stored.
 
+## Using it
+
+1. In Instagram, open **Accounts Center** → **Your information and permissions**
+   → **Download your information**. Some accounts see this as **Export your
+   information**; Instagram is midway through renaming it.
+2. Choose **Some of your information**, not all of it.
+3. Under **Connections**, tick **Followers and following** and nothing else.
+4. Choose **Download to device**, date range **All time**, format **JSON**.
+5. Wait for the email. A followers-only export usually arrives in minutes; a
+   full one can take up to two days, which is why steps 2 and 3 matter.
+6. Drop the ZIP onto the site. No need to unzip it.
+
+The app walks through this with the exact click path and both sets of Instagram's
+current wording. Those steps live in `src/content/instagram-steps.ts` with a
+`LAST_VERIFIED` date shown in the UI, so staleness is visible rather than silent
+— treat the app as authoritative and this list as the summary.
+
 ## Why there's no "type your username" box
 
 There isn't one because it cannot be built honestly:
@@ -74,17 +91,153 @@ npm test && npm run build
 
 `npm run build` typechecks before building, so a type error fails the build.
 
-### After deploying
+## Deploying
 
-Header config is host-specific and cannot be verified locally. A typo in
-`vercel.json`, or a host that ignores `_headers`, gives you a site that looks
-fine and has no clickjacking protection at all. Check the real origin:
+The output is a folder of static files. Any host that serves static files will
+work, but **the host must also be able to send custom response headers** — see
+the warning about GitHub Pages below before you pick one.
+
+Build settings are the same everywhere:
+
+| Setting | Value |
+|---|---|
+| Build command | `npm run build` |
+| Output / publish directory | `dist` |
+| Install command | `npm install` |
+| Node version | 20 or newer |
+
+### Step 1 — Check it builds locally
+
+Never debug a build on the host. Confirm it works first:
+
+```bash
+npm install
+npm test
+npm run build
+```
+
+You should see `dist/index.html`, `dist/assets/`, and `dist/_headers`. If
+`dist/_headers` is missing, the build did not finish — `npm run build` runs
+`tsc` first, and a type error stops it before Vite ever writes the output.
+
+Preview the real production build, not the dev server:
+
+```bash
+npm run preview
+```
+
+### Step 2 — Deploy
+
+**Vercel (dashboard)**
+
+1. Go to [vercel.com/new](https://vercel.com/new) and import
+   `aryanb1324/dotheyfollowyouback`.
+2. Framework preset should auto-detect as **Vite**. Leave build command and
+   output directory at the defaults above.
+3. There are no environment variables to set. The app has no backend and no
+   secrets.
+4. Click **Deploy**.
+
+Headers come from `vercel.json`, which is already committed and read
+automatically. Do not edit it by hand — it is generated (see
+[Security headers](#security-headers)).
+
+**Vercel (CLI)**
+
+```bash
+npm i -g vercel
+vercel --prod
+```
+
+**Netlify (dashboard)**
+
+1. [app.netlify.com](https://app.netlify.com) → **Add new site** → **Import an
+   existing project** → pick the repo.
+2. Build command `npm run build`, publish directory `dist`.
+3. Click **Deploy site**.
+
+Headers come from `dist/_headers`, which the build generates. Netlify reads it
+from the publish directory, consumes it, and does not serve it as a file.
+
+**Netlify (CLI)**
+
+```bash
+npm i -g netlify-cli
+netlify deploy --prod --dir=dist
+```
+
+**Cloudflare Pages**
+
+Workers & Pages → **Create** → **Pages** → connect the repo. Build command
+`npm run build`, output directory `dist`. Cloudflare reads the same `_headers`
+file Netlify does.
+
+> **GitHub Pages will weaken this site.** Pages cannot send custom response
+> headers at all. The app itself still works, but `frame-ancestors`,
+> `X-Frame-Options`, HSTS and `Referrer-Policy` would all be silently absent,
+> which means no clickjacking protection. `npm run verify:headers` will fail
+> against a Pages deploy, and it is right to. Use a host that supports headers.
+
+### Step 3 — Verify the headers actually landed
+
+**Do not skip this.** Header config is host-specific and cannot be checked
+locally. A typo in `vercel.json`, or a host that quietly ignores `_headers`,
+gives you a site that looks perfectly fine and has no clickjacking protection.
+The only honest way to know is to ask the deployed origin:
 
 ```bash
 npm run verify:headers -- https://your-domain
 ```
 
-It exits non-zero if anything is missing, so it can gate a deploy.
+Expected output:
+
+```
+Checking https://your-domain/ (200)
+
+ok    content-security-policy
+ok    x-frame-options
+ok    x-content-type-options
+ok    referrer-policy
+ok    strict-transport-security
+ok    permissions-policy
+ok    cross-origin-opener-policy
+
+All security headers present.
+```
+
+It exits non-zero on any miss, so it can gate a deploy in CI. For a second
+opinion, [securityheaders.com](https://securityheaders.com) grades the same
+origin from outside.
+
+### Step 4 — Smoke-test the deployed site
+
+1. Open the site and confirm it renders (black background, gradient wordmark).
+2. Open DevTools → **Network**, then drop in an export. **No request should
+   appear.** That is the privacy claim, visible.
+3. Check DevTools → **Console** for CSP violations. There should be none. If you
+   see one for `style-src`, a dependency started injecting an inline `<style>`
+   and the policy needs revisiting rather than loosening by reflex.
+4. Turn off wifi and reload. It should still work.
+
+### Custom domains and HSTS
+
+`Strict-Transport-Security` is sent with `includeSubDomains; preload`. The header
+is safe on its own, but **do not submit the domain to
+[hstspreload.org](https://hstspreload.org) casually** — preloading is baked into
+browsers and is slow and painful to reverse. It also forces HTTPS on *every*
+subdomain, which will break any subdomain you later want to serve over plain
+HTTP. Submit only if you own the whole domain and intend that permanently.
+
+<h3 id="security-headers">Security headers are generated, not hand-written</h3>
+
+All of them come from `src/lib/security-headers.ts`. The Vite build generates:
+
+- the `<meta>` CSP in `index.html`
+- `dist/_headers` for Netlify and Cloudflare Pages
+- `vercel.json` for Vercel
+
+Editing any of those three by hand will be overwritten on the next build, and
+`security-headers.test.ts` fails if they drift. Change the policy in one place.
 
 ## How the parsing works
 
